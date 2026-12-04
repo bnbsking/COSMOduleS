@@ -252,6 +252,8 @@ class ConvertDatasetFromGeneral2Any:
         with open(ant_path, "r", encoding="utf-8") as f:
             general = json.load(f)
             categories = general["categories"]
+            if categories[0] == "__background__":
+                categories = categories[1:]
             data = general["data"]
         out = {
             "images":[],

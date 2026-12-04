@@ -29,13 +29,17 @@ class SegmentationConfusionMatrix:
 
     def process_batch(
             self,
-            detections: np.array,
+            detections: np.ndarray,
             labels: np.ndarray,
-            detection_mask: np.array,
-            label_mask: np.array
+            detection_mask: np.ndarray,
+            label_mask: np.ndarray
         ) -> None:
         """
-        Return intersection-over-union (Jaccard index) of boxes.
+        Match detections to ground-truth boxes of one image and accumulate the confusion matrix.
+        Detections with conf <= CONF_THRESHOLD are ignored; matching is one-to-one by IoU > IOU_THRESHOLD.
+        A box match also needs mask IoU >= SEG_IOU_THRESHOLD, otherwise the pair is rejected:
+        the label is counted as FN and the detection as FP.
+        Unmatched labels are counted as FN (column 0), unmatched detections as FP (row 0).
         Both sets of boxes are expected to be in (x1, y1, x2, y2) format.
         Arguments:
             detections: (Array[N, 6]), x1, y1, x2, y2, conf, class
@@ -45,17 +49,12 @@ class SegmentationConfusionMatrix:
         Returns:
             None, updates confusion matrix accordingly
         """
+        # normalize empty inputs (e.g. [], np.array([])) to 2-D arrays
+        labels = np.asarray(labels, dtype=float).reshape(-1, 5)
+        detections = np.asarray(detections, dtype=float).reshape(-1, 6)
+
         gt_classes = labels[:, 0].astype(np.int16)
-
-        try:
-            detections = detections[detections[:, 4] > self.CONF_THRESHOLD]
-        except IndexError or TypeError:
-            # detections are empty, end of process
-            for i in range(len(labels)):
-                gt_class = gt_classes[i]
-                self.confusion[gt_class, 0] += 1
-            return
-
+        detections = detections[detections[:, 4] > self.CONF_THRESHOLD]
         detection_classes = detections[:, 5].astype(np.int16)
 
         all_ious = box_iou_calc(labels[:, 1:], detections[:, :4])
@@ -74,13 +73,15 @@ class SegmentationConfusionMatrix:
 
             all_matches = all_matches[np.unique(all_matches[:, 0], return_index=True)[1]]
 
+        seg_rejected_det_indices = set()  # box-matched but mask IoU too low
         for i in range(len(labels)):
             gt_class = gt_classes[i]
             if all_matches.shape[0] > 0 and all_matches[all_matches[:, 0] == i].shape[0] == 1:
-                detection_class = detection_classes[int(all_matches[all_matches[:, 0] == i, 1][0])]
+                det_idx = int(all_matches[all_matches[:, 0] == i, 1][0])
+                detection_class = detection_classes[det_idx]
 
                 # difference block between segmentation and detection
-                cid, xmin, ymin, xmax, ymax = labels[i].tolist()
+                cid, xmin, ymin, xmax, ymax = map(int, labels[i].tolist())
                 seg_iou = self.get_seg_iou(
                     cid, xmin, ymin, xmax, ymax, label_mask, detection_mask
                 )
@@ -88,7 +89,8 @@ class SegmentationConfusionMatrix:
                     self.confusion[gt_class, detection_class] += 1
                     if self.img_idx is not None:
                         self.confusion_with_img_indices[gt_class][detection_class][self.img_idx] += 1  #
-                else:  # treat as false positive
+                else:  # mask mismatch: label as FN here, detection as FP in the loop below
+                    seg_rejected_det_indices.add(det_idx)
                     self.confusion[gt_class, 0] += 1
                     if self.img_idx is not None:
                         self.confusion_with_img_indices[gt_class][0][self.img_idx] += 1
@@ -99,7 +101,8 @@ class SegmentationConfusionMatrix:
                     self.confusion_with_img_indices[gt_class][0][self.img_idx] += 1  #
 
         for i in range(len(detections)):
-            if all_matches.shape[0] and all_matches[all_matches[:, 1] == i].shape[0] == 0:
+            is_unmatched = all_matches.shape[0] == 0 or all_matches[all_matches[:, 1] == i].shape[0] == 0
+            if is_unmatched or i in seg_rejected_det_indices:
                 detection_class = detection_classes[i]
                 self.confusion[0, detection_class] += 1
                 if self.img_idx is not None:
@@ -124,7 +127,7 @@ class SegmentationConfusionMatrix:
             label_mask (np.ndarray): shape=(num_of_classes, H, W) and values are int in {0, 1}
             detection_mask (np.ndarray): shape=(num_of_classes, H, W) and values are float in [0, 1]
         Return:
-            iou (float)
+            iou (float), 0.0 if both masks are empty inside the box
         """
         label_mask = label_mask.copy()[cid, ymin:ymax, xmin:xmax]
 
@@ -132,8 +135,10 @@ class SegmentationConfusionMatrix:
         detection_mask = detection_mask.argmax(axis=0)
         detection_mask = (detection_mask == cid).astype(np.uint8)
 
-        iou = np.sum(np.logical_and(label_mask, detection_mask)) / np.sum(np.logical_or(label_mask, detection_mask))
-        return float(iou)
+        union = np.sum(np.logical_or(label_mask, detection_mask))
+        if union == 0:
+            return 0.0
+        return float(np.sum(np.logical_and(label_mask, detection_mask)) / union)
 
     def get_confusion(self) -> np.ndarray:
         return self.confusion

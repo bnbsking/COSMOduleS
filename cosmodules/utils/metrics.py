@@ -1,6 +1,6 @@
 from collections import Counter
 
-from typing import List, Tuple
+from typing import Callable, List, Tuple
 
 import numpy as np
 from pydantic import BaseModel
@@ -72,10 +72,15 @@ class ThresholdOptimizer:
             self,
             pr_curves: List[PRCurve],
             gt_class_cnts: List[int] | None = None,
-            strategy: str = "f1",
+            strategy: str | Callable = "f1",
             **kwargs
         ) -> float:
-        score_func = getattr(self, strategy)
+        if isinstance(strategy, str):
+            score_func = getattr(self, strategy)
+        elif isinstance(strategy, Callable):
+            score_func = strategy
+        else:
+            raise ValueError("strategy must be a string or callable")
 
         k_val = len(pr_curves[0].precision)  # 101
         weighted_score_list = [0] * k_val

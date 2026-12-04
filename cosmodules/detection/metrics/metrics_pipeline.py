@@ -1,5 +1,5 @@
 from collections import Counter
-from typing import Dict, List
+from typing import Callable, Dict, List
 
 import numpy as np
 from tqdm import tqdm
@@ -112,7 +112,8 @@ class DetectionMetricsPipeline:
             self,
             num_classes: int,  # include 0th background class
             labels: List[np.ndarray],  # len=images, each: shape=(gt_num, 5), (cid, xmin, ymin, xmax, ymax)
-            predictions: List[np.ndarray]  # len=images, each: shape=(pred_num, 6), (xmin, ymin, xmax, ymax, conf, cid)
+            predictions: List[np.ndarray],  # len=images, each: shape=(pred_num, 6), (xmin, ymin, xmax, ymax, conf, cid)
+            threshold_optimization_strategy: str | Callable = "f1"
         ) -> Dict:
         gt_class_cnts = self.get_gt_class_cnts(num_classes, labels)
 
@@ -125,7 +126,8 @@ class DetectionMetricsPipeline:
 
         out["best_threshold"] = ThresholdOptimizer().run(
             out["pr_curves"],
-            gt_class_cnts
+            gt_class_cnts,
+            threshold_optimization_strategy
         )
 
         out["confusion"] = self.get_confusion(
